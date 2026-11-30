@@ -120,7 +120,7 @@ def load_and_eval(
     - dataloader: The evaluation dataloader.
     - device: The device all calculations will be on.
     - spatial_alignment: Whether to calculate spatial alignment metrics using Gaussian image noise.
-    - spatial_perturbation: The perturbation used by spatial alignment metrics. Options are "gaussian", "mask", or "gaussian_mask".
+    - spatial_perturbation: The perturbation used by spatial alignment metrics. Options are "gaussian", "mask", or "gaussian_mask". default="gaussian".
 
     Returns:
     - Dataframe of calculated metrics.
@@ -317,6 +317,8 @@ def run(
     batch_size: Batch size for evaluation.
     dataset: Dataset to evaluate on.
     acc_only: Only calculate accuracy.
+    spatial_alignment: Whether to calculate spatial alignment metrics using Gaussian image noise.
+    spatial_perturbation: The perturbation used by spatial alignment metrics. Options are "gaussian", "mask", or "gaussian_mask". default="gaussian".
     """
 
     # Convert device string to torch.device
@@ -339,6 +341,8 @@ def run(
         device=device,
         num_classes=num_classes,
         acc_only=acc_only,
+        spatial_alignment=spatial_alignment,
+        spatial_perturbation=spatial_perturbation,
     )
 
     if output_file is None:
