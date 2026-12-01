@@ -92,7 +92,7 @@ def run(
     - fa_coef: float - coefficient for fine annotation loss term
     - num_prototypes_per_class: int - number of prototypes to create for each class
     - spatial_alignment: bool - whether to calculate spatial alignment metrics using Gaussian image noise
-    - spatial_perturbation: str - the perturbation used by spatial alignment metrics. Options are "gaussian", "mask", or "gaussian_mask".
+    - spatial_perturbation: str - the perturbation used by spatial alignment metrics. Options are "gaussian", "mask", or "gaussian_mask". default="gaussian".
     - lr_multiplier: float - multiplier for learning rates. The base values are from protopnet's training.
     - class_specific: boolean - whether to bind prototypes to individual classes or allow them to be distributed unevenly based on training
     - dry_run: bool - Configure the training run, but do not execute it
@@ -116,7 +116,7 @@ def run(
         num_prototypes_per_class = 5
         num_addon_layers = 1
         save_on_proto_updates = True
-        rsample_init = True
+        rsample_init = False
         activation_function = "cosine"
 
     log.info("Training config %s", json.dumps(locals()))
@@ -217,7 +217,7 @@ def run(
             proto_per_class=vppn.prototype_layer.num_prototypes_per_class,
             acc_only=True,
             part_num=None,
-            img_size=split_dataloaders.image_size[0],
+            img_size=None,
             half_size=36,
             protopnet=vppn,
             device=setup["device"],

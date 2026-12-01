@@ -1,4 +1,6 @@
 # ====== MODEL AND DATA LOADING ======
+from typing import List
+
 import torch
 import torch.utils.data
 import torchvision.transforms as transforms
@@ -452,3 +454,284 @@ class PartStabilityScore(InterpMetrics):
         stability_score = all_proto_stability.mean()
 
         return stability_score
+
+
+# --------------------------
+# SPATIAL MISALIGNMENT ZONE
+# --------------------------
+
+
+class SpatialMisalignmentScore(Metric):
+    """Measure prototype activation, rank, or location change after an attack.
+
+    The three modes correspond to the metrics used by the spatial alignment
+    benchmark: PAC, PRC, and PLC respectively.
+    """
+
+    full_state_update = False
+
+    def __init__(self, mode: str, img_size: int = 224):
+        super().__init__()
+        mode = mode.lower()
+        if mode not in {"pac", "prc", "plc"}:
+            raise ValueError(f"Unknown spatial misalignment mode: {mode}")
+        self.mode = mode
+        self.img_size = img_size
+        self.add_state("total", default=torch.tensor(0.0), dist_reduce_fx="sum")
+        self.add_state("count", default=torch.tensor(0), dist_reduce_fx="sum")
+
+    def update(
+        self,
+        proto_acts: torch.Tensor,
+        proto_acts_modified: torch.Tensor,
+        targets: torch.Tensor,
+        prototype_class_identity: torch.Tensor,
+    ):
+        if proto_acts.shape != proto_acts_modified.shape:
+            raise ValueError(
+                "Original and modified activations must have the same shape."
+            )
+        if proto_acts.ndim != 4:
+            raise ValueError(
+                "Prototype activations must have shape "
+                "[batch, prototypes, height, width]."
+            )
+        if targets.ndim != 1 or targets.shape[0] != proto_acts.shape[0]:
+            raise ValueError("Targets must have one class label per sample.")
+
+        class_identity = prototype_class_identity.to(proto_acts.device)
+        if class_identity.ndim == 2:
+            if class_identity.shape[0] != proto_acts.shape[1]:
+                raise ValueError(
+                    "Prototype class identity has an invalid prototype dimension."
+                )
+            prototype_classes = class_identity.argmax(dim=1)
+        elif (
+            class_identity.ndim == 1 and class_identity.shape[0] == proto_acts.shape[1]
+        ):
+            prototype_classes = class_identity
+        else:
+            raise ValueError(
+                "Prototype class identity must have shape "
+                "[prototypes, classes] or [prototypes]."
+            )
+
+        batch_scores = []
+        for sample_idx, target in enumerate(targets):
+            target_prototypes = torch.where(prototype_classes == target)[0]
+            if target_prototypes.numel() == 0:
+                raise ValueError(f"No prototypes found for target class {int(target)}.")
+
+            before = proto_acts[sample_idx].flatten(start_dim=1).amax(dim=1)
+            after = proto_acts_modified[sample_idx].flatten(start_dim=1).amax(dim=1)
+            top_target_offset = before[target_prototypes].argmax()
+            top_target = target_prototypes[top_target_offset]
+
+            if self.mode == "pac":
+                before_top = before[top_target]
+                after_top = after[top_target]
+                if before_top == 0:
+                    score = torch.where(
+                        after_top == 0, before_top, before_top.new_tensor(100.0)
+                    )
+                else:
+                    score = (1 - after_top / before_top) * 100
+            elif self.mode == "prc":
+                non_target = prototype_classes != target
+                score = (
+                    (after[non_target] > after[top_target]).sum()
+                    - (before[non_target] > before[top_target]).sum()
+                ).float()
+            else:
+                before_map = torch.nn.functional.interpolate(
+                    proto_acts[sample_idx, top_target].view(
+                        1, 1, *proto_acts.shape[-2:]
+                    ),
+                    size=(self.img_size, self.img_size),
+                    mode="bilinear",
+                    align_corners=False,
+                ).flatten()
+                after_map = torch.nn.functional.interpolate(
+                    proto_acts_modified[sample_idx, top_target].view(
+                        1, 1, *proto_acts.shape[-2:]
+                    ),
+                    size=(self.img_size, self.img_size),
+                    mode="bilinear",
+                    align_corners=False,
+                ).flatten()
+                before_region = before_map > torch.quantile(before_map, 0.9)
+                after_region = after_map > torch.quantile(after_map, 0.9)
+                union = (before_region | after_region).sum()
+                intersection = (before_region & after_region).sum()
+                score = torch.where(
+                    union == 0,
+                    union.new_zeros((), dtype=torch.float32),
+                    (1 - intersection.float() / union.float()) * 100,
+                )
+
+            batch_scores.append(score.float())
+
+        scores = torch.stack(batch_scores)
+        self.total += scores.sum()
+        self.count += scores.numel()
+
+    def compute(self):
+        return self.total / self.count.clamp_min(1)
+
+
+def _get_prototype_class_identity(protopnet) -> torch.Tensor:
+    """Return class identity for a ProtoPNext/ProtoPool-compatible model."""
+    prototype_class_identity = getattr(protopnet, "prototype_class_identity", None)
+    if prototype_class_identity is None:
+        prototype_layer = getattr(protopnet, "prototype_layer", None)
+        prototype_class_identity = getattr(
+            prototype_layer, "prototype_class_identity", None
+        )
+    if not isinstance(prototype_class_identity, torch.Tensor):
+        raise TypeError(
+            "Spatial alignment requires a ProtoPNext/ProtoPool-compatible "
+            "model with a tensor prototype_class_identity."
+        )
+    if prototype_class_identity.ndim not in (1, 2):
+        raise ValueError(
+            "Spatial alignment requires prototype_class_identity with one "
+            "or two dimensions."
+        )
+    return prototype_class_identity
+
+
+def _get_protected_boxes(
+    protopnet,
+    image: torch.Tensor,
+    proto_acts: torch.Tensor,
+    targets: torch.Tensor,
+) -> list:
+    """Map each sample's top target prototype location into an image box."""
+    prototype_class_identity = _get_prototype_class_identity(protopnet).to(
+        proto_acts.device
+    )
+    if prototype_class_identity.ndim == 2:
+        prototype_classes = prototype_class_identity.argmax(dim=1)
+    else:
+        prototype_classes = prototype_class_identity
+
+    _, _, activation_height, activation_width = proto_acts.shape
+    image_height, image_width = image.shape[-2:]
+    height_scale = image_height / activation_height
+    width_scale = image_width / activation_width
+    protected_boxes = []
+
+    for sample_idx, target in enumerate(targets):
+        target_prototypes = torch.where(prototype_classes == target)[0]
+        if target_prototypes.numel() == 0:
+            continue
+        target_acts = proto_acts[sample_idx, target_prototypes]
+        target_max_values = target_acts.flatten(start_dim=1).amax(dim=1)
+        top_target = target_prototypes[target_max_values.argmax()]
+        activation_map = proto_acts[sample_idx, top_target]
+        location = torch.argmax(activation_map.flatten())
+        activation_row = int(location // activation_width)
+        activation_col = int(location % activation_width)
+
+        center_row = round((activation_row + 0.5) * height_scale)
+        center_col = round((activation_col + 0.5) * width_scale)
+        radius_row = max(1, round(height_scale))
+        radius_col = max(1, round(width_scale))
+        top = max(0, center_row - radius_row)
+        left = max(0, center_col - radius_col)
+        bottom = min(image_height, center_row + radius_row)
+        right = min(image_width, center_col + radius_col)
+        protected_boxes.append((top, left, bottom, right))
+
+    return protected_boxes
+
+
+def _compute_modified_activations(
+    protopnet,
+    image: torch.Tensor,
+    proto_acts: torch.Tensor,
+    targets: torch.Tensor,
+    generator: torch.Generator,
+    spatial_perturbation: str,
+    spatial_noise_std: float,
+    spatial_noise_eps: float,
+    spatial_mask_fraction: float,
+) -> torch.Tensor:
+    """Run a perturbed image through the model without changing its mode."""
+    protected_boxes = _get_protected_boxes(protopnet, image, proto_acts, targets)
+    modified_img = image
+    if spatial_perturbation in {"gaussian", "gaussian_mask"}:
+        modified_img = add_gaussian_noise(
+            modified_img,
+            generator,
+            std=spatial_noise_std,
+            eps=spatial_noise_eps,
+            protected_boxes=protected_boxes,
+        )
+    if spatial_perturbation in {"mask", "gaussian_mask"}:
+        modified_img = add_random_mask(
+            modified_img,
+            generator,
+            fraction=spatial_mask_fraction,
+            protected_boxes=protected_boxes,
+        )
+    was_training = protopnet.training
+    try:
+        protopnet.eval()
+        with torch.no_grad():
+            modified_output = protopnet(
+                modified_img,
+                return_prototype_layer_output_dict=True,
+            )
+        return modified_output["prototype_activations"].detach()
+    finally:
+        protopnet.train(was_training)
+
+
+def update_spatial_alignment(
+    metrics: List[SpatialMisalignmentScore],
+    protopnet,
+    generator: torch.Generator,
+    spatial_perturbation: str,
+    spatial_noise_std: float,
+    spatial_noise_eps: float,
+    spatial_mask_fraction: float,
+    forward_args: dict,
+    forward_outputs: dict,
+) -> None:
+    """Update PAC, PRC, and PLC from original and perturbed activations."""
+    try:
+        proto_acts = forward_outputs["prototype_activations"]
+    except KeyError:
+        return
+
+    try:
+        proto_acts_modified = forward_outputs["prototype_activations_modified"]
+    except KeyError:
+        try:
+            image = forward_args["img"]
+        except KeyError as error:
+            raise ValueError(
+                "Spatial alignment metrics require 'img' in forward_args "
+                "when modified activations are not provided."
+            ) from error
+        proto_acts_modified = _compute_modified_activations(
+            protopnet=protopnet,
+            image=image,
+            proto_acts=proto_acts,
+            targets=forward_args["target"],
+            generator=generator,
+            spatial_perturbation=spatial_perturbation,
+            spatial_noise_std=spatial_noise_std,
+            spatial_noise_eps=spatial_noise_eps,
+            spatial_mask_fraction=spatial_mask_fraction,
+        )
+
+    prototype_class_identity = _get_prototype_class_identity(protopnet)
+    for metric in metrics:
+        metric.update(
+            proto_acts=proto_acts,
+            proto_acts_modified=proto_acts_modified,
+            targets=forward_args["target"],
+            prototype_class_identity=prototype_class_identity,
+        )
