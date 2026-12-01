@@ -3,6 +3,7 @@ from unittest.mock import patch
 import pytest
 import torch
 
+from protopnet.metrics import _get_protected_boxes
 from protopnet.train.metrics import InterpretableTrainingMetrics
 
 
@@ -181,6 +182,10 @@ class TestInterpretableTrainingMetrics:
 
         assert result_2 == result, "other results should be cached"
 
+
+    # Spatial alignment tests
+    
+
     @pytest.mark.parametrize(
         "spatial_perturbation",
         ["gaussian", "mask", "gaussian_mask"],
@@ -249,7 +254,8 @@ class TestInterpretableTrainingMetrics:
         assert len(model.forward_inputs) == 2
         modified_image = model.forward_inputs[-1]
         assert not torch.equal(modified_image, forward_args["img"])
-        protected_boxes = metrics._get_protected_boxes(
+        protected_boxes = _get_protected_boxes(
+            model,
             forward_args["img"],
             forward_outputs["prototype_activations"],
             forward_args["target"],
@@ -281,7 +287,41 @@ class TestInterpretableTrainingMetrics:
                 spatial_alignment=True,
             )
 
-    def test_compute_dict_updates_spatial_results_when_metrics_are_cached(self):
+    def test_spatial_alignment_requires_image_when_no_modified_activations(
+        self,
+    ):
+        class SpatialProtoPNetMock(torch.nn.Module):
+            class PrototypeLayer:
+                prototype_class_identity = torch.tensor([[1.0, 0.0], [0.0, 1.0]])
+
+            prototype_layer = PrototypeLayer()
+
+            def get_prototype_complexity(self):
+                return {
+                    "n_unique_proto_parts": torch.tensor(1),
+                    "n_unique_protos": torch.tensor(1),
+                    "prototype_sparsity": torch.tensor(1.0),
+                }
+
+        metrics = InterpretableTrainingMetrics(
+            protopnet=SpatialProtoPNetMock(),
+            num_classes=2,
+            proto_per_class=1,
+            part_num=2,
+            img_size=2,
+            half_size=1,
+            spatial_alignment=True,
+        )
+        forward_args = {"target": torch.tensor([0])}
+        forward_outputs = {
+            "logits": torch.tensor([[1.0, 0.0]]),
+            "prototype_activations": torch.ones(1, 2, 1, 1),
+        }
+
+        with pytest.raises(ValueError, match="require 'img' in forward_args"):
+            metrics.update_all(forward_args, forward_outputs, phase="eval")
+
+    def test_compute_dict_updates_spatial_results_when_metrics_cached(self):
         class SpatialProtoPNetMock(torch.nn.Module):
             class PrototypeLayer:
                 prototype_class_identity = torch.tensor([[1.0, 0.0], [0.0, 1.0]])
