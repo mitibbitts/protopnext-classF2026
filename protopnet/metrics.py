@@ -462,10 +462,13 @@ class PartStabilityScore(InterpMetrics):
 
 
 class SpatialMisalignmentScore(Metric):
-    """Measure prototype activation, rank, or location change after an attack.
+    """
+    Measure prototype activation, rank, or location change after an attack.
 
     The three modes correspond to the metrics used by the spatial alignment
     benchmark: PAC, PRC, and PLC respectively.
+
+    Based on Sacha et al. (2024)
     """
 
     full_state_update = False
