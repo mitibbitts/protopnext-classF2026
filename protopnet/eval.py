@@ -39,8 +39,8 @@ def run_simple_eval_epoch(
     - model: The model you want to evaluation. It assumes model has prototype_layer.num_prototypes_per_class.
     - dataloader: The evaluation dataloader.
     - num_classes: The total number of classes in the evaluation dataloader, to initiate InterpretableTrainingMetrics.
-    - spatial_alignment: Whether to calculate spatial alignment metrics using Gaussian image noise.
-    - spatial_perturbation: The perturbation used by spatial alignment metrics. Options are "gaussian", "mask", or "gaussian_mask".
+    - spatial_alignment: Whether to calculate spatial alignment metrics using Gaussian image noise. Default=False.
+    - spatial_perturbation: The perturbation used by spatial alignment metrics. Options are "gaussian", "mask", or "gaussian_mask". Default="gaussian".
 
     Returns:
     - Dataframe of calculated metrics, {metric name: metric value}.
@@ -119,7 +119,7 @@ def load_and_eval(
     - models - A dictionary of model_name: model_path.
     - dataloader: The evaluation dataloader.
     - device: The device all calculations will be on.
-    - spatial_alignment: Whether to calculate spatial alignment metrics using Gaussian image noise.
+    - spatial_alignment: Whether to calculate spatial alignment metrics using Gaussian image noise. Default=False.
     - spatial_perturbation: The perturbation used by spatial alignment metrics. Options are "gaussian", "mask", or "gaussian_mask". default="gaussian".
 
     Returns:
@@ -317,7 +317,7 @@ def run(
     batch_size: Batch size for evaluation.
     dataset: Dataset to evaluate on.
     acc_only: Only calculate accuracy.
-    spatial_alignment: Whether to calculate spatial alignment metrics using Gaussian image noise.
+    spatial_alignment: Whether to calculate spatial alignment metrics using Gaussian image noise. default=False.
     spatial_perturbation: The perturbation used by spatial alignment metrics. Options are "gaussian", "mask", or "gaussian_mask". default="gaussian".
     """
 
