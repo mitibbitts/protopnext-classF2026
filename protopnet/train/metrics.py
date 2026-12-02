@@ -18,7 +18,6 @@ from ..metrics import (
     _get_prototype_class_identity,
     add_gaussian_noise,
     add_random_mask,
-    update_spatial_alignment,
 )
 from ..prototypical_part_model import ProtoPNet
 from ..utilities.trainer_utilities import predicated_extend
@@ -313,7 +312,7 @@ class InterpretableTrainingMetrics(TrainingMetrics):
             self.update_prototype_sparsity()
 
         if self.spatial_alignment:
-            update_spatial_alignment(
+            SpatialMisalignmentScore.update_spatial_alignment(
                 metrics=[
                     self.metrics[f"spatial_{mode}"].metric
                     for mode in ("pac", "prc", "plc")
