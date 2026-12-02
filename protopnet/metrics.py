@@ -477,7 +477,7 @@ class SpatialMisalignmentScore(Metric):
         super().__init__()
         mode = mode.lower()
         if mode not in {"pac", "prc", "plc"}:
-            raise ValueError(f"Unknown spatial misalignment mode: {mode}")
+            raise ValueError(f"Unknown spatial misalignment mode: {mode}, must be one of: 'pac', 'prc', 'plc'")
         self.mode = mode
         self.img_size = img_size
         self.add_state("total", default=torch.tensor(0.0), dist_reduce_fx="sum")
