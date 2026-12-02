@@ -580,7 +580,55 @@ class SpatialMisalignmentScore(Metric):
 
     def compute(self):
         return self.total / self.count.clamp_min(1)
+    
+    @staticmethod
+    def update_spatial_alignment(
+        metrics: List["SpatialMisalignmentScore"],
+        protopnet,
+        generator: torch.Generator,
+        spatial_perturbation: str,
+        spatial_noise_std: float,
+        spatial_noise_eps: float,
+        spatial_mask_fraction: float,
+        forward_args: dict,
+        forward_outputs: dict,
+    ) -> None:
+        """Update PAC, PRC, and PLC from original and perturbed activations."""
+        try:
+            proto_acts = forward_outputs["prototype_activations"]
+        except KeyError:
+            return
 
+        try:
+            proto_acts_modified = forward_outputs["prototype_activations_modified"]
+        except KeyError:
+            try:
+                image = forward_args["img"]
+            except KeyError as error:
+                raise ValueError(
+                    "Spatial alignment metrics require 'img' in forward_args "
+                    "when modified activations are not provided."
+                ) from error
+            proto_acts_modified = _compute_modified_activations(
+                protopnet=protopnet,
+                image=image,
+                proto_acts=proto_acts,
+                targets=forward_args["target"],
+                generator=generator,
+                spatial_perturbation=spatial_perturbation,
+                spatial_noise_std=spatial_noise_std,
+                spatial_noise_eps=spatial_noise_eps,
+                spatial_mask_fraction=spatial_mask_fraction,
+            )
+
+        prototype_class_identity = _get_prototype_class_identity(protopnet)
+        for metric in metrics:
+            metric.update(
+                proto_acts=proto_acts,
+                proto_acts_modified=proto_acts_modified,
+                targets=forward_args["target"],
+                prototype_class_identity=prototype_class_identity,
+            )
 
 def _get_prototype_class_identity(protopnet) -> torch.Tensor:
     """Return class identity for a ProtoPNext/ProtoPool-compatible model."""
@@ -689,52 +737,3 @@ def _compute_modified_activations(
         return modified_output["prototype_activations"].detach()
     finally:
         protopnet.train(was_training)
-
-
-def update_spatial_alignment(
-    metrics: List[SpatialMisalignmentScore],
-    protopnet,
-    generator: torch.Generator,
-    spatial_perturbation: str,
-    spatial_noise_std: float,
-    spatial_noise_eps: float,
-    spatial_mask_fraction: float,
-    forward_args: dict,
-    forward_outputs: dict,
-) -> None:
-    """Update PAC, PRC, and PLC from original and perturbed activations."""
-    try:
-        proto_acts = forward_outputs["prototype_activations"]
-    except KeyError:
-        return
-
-    try:
-        proto_acts_modified = forward_outputs["prototype_activations_modified"]
-    except KeyError:
-        try:
-            image = forward_args["img"]
-        except KeyError as error:
-            raise ValueError(
-                "Spatial alignment metrics require 'img' in forward_args "
-                "when modified activations are not provided."
-            ) from error
-        proto_acts_modified = _compute_modified_activations(
-            protopnet=protopnet,
-            image=image,
-            proto_acts=proto_acts,
-            targets=forward_args["target"],
-            generator=generator,
-            spatial_perturbation=spatial_perturbation,
-            spatial_noise_std=spatial_noise_std,
-            spatial_noise_eps=spatial_noise_eps,
-            spatial_mask_fraction=spatial_mask_fraction,
-        )
-
-    prototype_class_identity = _get_prototype_class_identity(protopnet)
-    for metric in metrics:
-        metric.update(
-            proto_acts=proto_acts,
-            proto_acts_modified=proto_acts_modified,
-            targets=forward_args["target"],
-            prototype_class_identity=prototype_class_identity,
-        )
